@@ -1,0 +1,281 @@
+--- a/usr/lib64/qt5/qml/Sailfish/Vault/BackupSettingsItem.qml
++++ b/usr/lib64/qt5/qml/Sailfish/Vault/BackupSettingsItem.qml
+@@ -6,32 +6,90 @@
+ Column {
+     id: root
+ 
++    // bigbob.fun: several accounts can be backed up automatically. The settings below are shared by
++    // all of them; cloudAccountId is the enabled account they are displayed from (0 if none).
+     property int cloudAccountId
+-    readonly property bool ready: cloudAccountId > 0 && _profileId.length > 0
++    readonly property bool ready: cloudAccountId > 0
+     property var storageListModel
+ 
+     property var locale: Qt.locale()
+     property var syncOptions
+     property var schedule
+ 
+-    property string _profileId
++    property var _accounts: ({})    // accountId -> { profileId, syncOptions }
++    property var _enabledIds: []    // accounts with an enabled schedule
++    property int _pendingAccountId
+ 
+     signal createAccount()
+ 
+     function selectAccountId(accountId) {
+-        scheduleStoragePicker.selectAccountId(accountId)
++        // Called for a newly created account, which may not be in the model yet
++        _pendingAccountId = accountId
++        _loadAccounts()
++    }
++
++    function _loadAccounts() {
++        var model = storageListModel.cloudAccountModel
++        var accounts = {}
++        var enabledIds = []
++        for (var i = 0; i < model.count; ++i) {
++            var accountId = model.get(i).accountId
++            var account = _accounts[accountId]
++            if (!account) {
++                var profileId = syncManager.findBackupOperationProfile(accountId, AccountSyncManager.Backup)
++                if (!profileId.length) {
++                    continue
++                }
++                account = { "profileId": profileId, "syncOptions": syncManager.accountSyncOptions(profileId) }
++            }
++            accounts[accountId] = account
++            if (account.syncOptions.schedule.enabled) {
++                enabledIds.push(accountId)
++            }
++        }
++        _accounts = accounts
++        _enabledIds = enabledIds
++
++        if (_pendingAccountId > 0 && accounts[_pendingAccountId]) {
++            var pendingId = _pendingAccountId
++            _pendingAccountId = 0
++            setAccountEnabled(pendingId, true)
++            cloudAccountId = pendingId
++        } else if (enabledIds.indexOf(cloudAccountId) < 0) {
++            cloudAccountId = enabledIds.length > 0 ? enabledIds[0] : 0
++        }
++        reload()
++    }
++
++    function setAccountEnabled(accountId, enabled) {
++        var account = _accounts[accountId]
++        if (!account || account.syncOptions.schedule.enabled === enabled) {
++            return
++        }
++
++        if (enabled && cloudAccountId > 0) {
++            // Use the settings currently displayed
++            _applySettings(account.syncOptions)
++        }
++        _saveSchedule(accountId, enabled)
++
++        _enabledIds = enabled ? _enabledIds.concat([accountId])
++                              : _enabledIds.filter(function(id) { return id !== accountId })
++        if (_enabledIds.indexOf(cloudAccountId) < 0) {
++            cloudAccountId = _enabledIds.length > 0 ? _enabledIds[0] : 0
++        }
++        reload()
+     }
+ 
+     function reload() {
+-        if (cloudAccountId <= 0) {
+-            _profileId = ""
++        var account = _accounts[cloudAccountId]
++        if (!account) {
+             syncOptions = null
+             schedule = null
+             return
+         }
+ 
+-        _profileId = syncManager.findBackupOperationProfile(cloudAccountId, AccountSyncManager.Backup)
+-        syncOptions = syncManager.accountSyncOptions(_profileId)
++        syncOptions = account.syncOptions
+         schedule = syncOptions.schedule
+ 
+         // Schedule frequency
+@@ -63,22 +121,28 @@
+     }
+ 
+     function _saveChanges() {
++        for (var i = 0; i < _enabledIds.length; ++i) {
++            _applySettings(_accounts[_enabledIds[i]].syncOptions)
++            _saveSchedule(_enabledIds[i], true)
++        }
++        reload()
++    }
++
++    function _applySettings(syncOptions) {
++        var schedule = syncOptions.schedule
++
+         // Schedule frequency
+-        var longInterval
+         switch (scheduleCombo.currentIndex) {
+         case 0:
+             // Daily
+-            schedule.enabled = true
+             schedule.setDailySyncMode(scheduleTimeButton.time)
+             break
+         case 1:
+             // Weekly
+-            schedule.enabled = true
+             schedule.setDailySyncMode(scheduleTimeButton.time, scheduleDaySelector.selectedDay())
+             break
+         case 2:
+             // Monthly
+-            schedule.enabled = true
+             switch (monthOptionCombo.currentIndex) {
+             case 0:
+                 schedule.setLongIntervalSyncMode(AccountSyncSchedule.MonthLongInterval, scheduleTimeButton.time)
+@@ -95,56 +159,85 @@
+             break
+         }
+ 
+-        if (schedule.enabled) {
+-            // Schedule connection options
+-            syncOptions.allowedConnectionTypes = connectionCombo.currentIndex === 1
+-                    ? (AccountSyncOptions.Wlan | AccountSyncOptions.Cellular)
+-                    : AccountSyncOptions.Wlan
+-        }
+-
+-        _saveSchedule(schedule.enabled)
+-        reload()
++        // Schedule connection options
++        syncOptions.allowedConnectionTypes = connectionCombo.currentIndex === 1
++                ? (AccountSyncOptions.Wlan | AccountSyncOptions.Cellular)
++                : AccountSyncOptions.Wlan
+     }
+ 
+-    function _saveSchedule(scheduleEnabled) {
++    function _saveSchedule(accountId, scheduleEnabled) {
+         // Note that when a schedule is disabled, other options are left intact so that settings
+         // are maintained when it's re-enabled.
+ 
+-        schedule.enabled = scheduleEnabled
++        var account = _accounts[accountId]
++        account.syncOptions.schedule.enabled = scheduleEnabled
+ 
+         // Ensure the profile is enabled. (Don't disable the profile when the schedule is disabled,
+         // else it cannot be used for manual backups.)
+         var profileProperties = scheduleEnabled
+                 ? { "enabled": "true" }
+                 : {}
+-        syncManager.updateProfile(_profileId, profileProperties, syncOptions)
++        syncManager.updateProfile(account.profileId, profileProperties, account.syncOptions)
+     }
+ 
+     width: parent.width
+ 
+-    onCloudAccountIdChanged: {
+-        reload()
++    SectionHeader {
++        text: qsTrId("vault-la-automatically_back_up_to")
+     }
+ 
+-    ScheduledBackupStoragePicker {
+-        id: scheduleStoragePicker
++    Repeater {
++        model: root.storageListModel.cloudAccountModel
+ 
+-        storageListModel: root.storageListModel
++        TextSwitch {
++            readonly property int accountId: model.accountId
+ 
+-        onStorageClicked: {
+-            // Disable the previously set schedule
+-            if (root.cloudAccountId > 0) {
+-                root._saveSchedule(false)
+-            }
++            automaticCheck: false
++            checked: root._enabledIds.indexOf(accountId) >= 0
++            enabled: !!root._accounts[accountId]
++            text: model.accountUserName
++                  ? qsTrId("vault-he-cloud_account_name").arg(model.providerDisplayName).arg(model.accountUserName)
++                  : model.providerDisplayName
++
++            onClicked: root.setAccountEnabled(accountId, !checked)
++        }
++    }
++
++    BackgroundItem {
++        onClicked: root.createAccount()
++
++        Icon {
++            id: addIcon
+ 
+-            root.cloudAccountId = selectedAccountId
+-            if (root.cloudAccountId > 0) {
+-                // Save the new schedule
+-                root._saveSchedule(true)
++            x: Theme.horizontalPageMargin
++            anchors.verticalCenter: parent.verticalCenter
++            source: "image://theme/icon-m-add"
++        }
++
++        Label {
++            anchors {
++                left: addIcon.right
++                leftMargin: Theme.paddingMedium
++                right: parent.right
++                rightMargin: Theme.horizontalPageMargin
++                verticalCenter: parent.verticalCenter
+             }
++            text: BackupUtils.addCloudAccountText
++            truncationMode: TruncationMode.Fade
++            color: Theme.highlightColor
+         }
++    }
+ 
+-        onCreateAccount: root.createAccount()
++    Label {
++        x: Theme.horizontalPageMargin
++        width: parent.width - x*2
++        height: implicitHeight + Theme.paddingMedium
++        wrapMode: Text.Wrap
++        font.pixelSize: Theme.fontSizeExtraSmall
++        color: Theme.secondaryHighlightColor
++        text: root._enabledIds.length === 0
++              ? qsTrId("vault-la-no_automatic_backups_scheduled")
++              : BackupUtils.cloudBackupDescription(root.storageListModel.cloudBackupUnits.join(Format.listSeparator))
+     }
+ 
+     ComboBox {
+@@ -233,6 +326,7 @@
+             for (var i = 0; i < _days.length; ++i) {
+                 if ((days & _days[i]) !== 0) {
+                     currentIndex = i
++                    _selectedIndex = i
+                     break
+                 }
+             }
+@@ -336,24 +430,8 @@
+ 
+     Connections {
+         target: root.storageListModel.cloudAccountModel
+-        onCountChanged: _findEnabledSchedule()
+-        Component.onCompleted: _findEnabledSchedule()
+-
+-        function _findEnabledSchedule() {
+-            var model = root.storageListModel.cloudAccountModel
+-            for (var i = 0; i < model.count; ++i) {
+-                var accountId = model.get(i).accountId
+-                var profileId = syncManager.findBackupOperationProfile(accountId, AccountSyncManager.Backup)
+-                if (profileId.length) {
+-                    var syncOptions = syncManager.accountSyncOptions(profileId)
+-                    if (syncOptions.schedule.enabled) {
+-                        target = null
+-                        scheduleStoragePicker.selectAccountId(accountId)
+-                        return
+-                    }
+-                }
+-            }
+-        }
++        onCountChanged: root._loadAccounts()
++        Component.onCompleted: root._loadAccounts()
+     }
+ 
+     AccountSyncManager {
