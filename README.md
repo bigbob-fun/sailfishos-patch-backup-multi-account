@@ -6,6 +6,8 @@ It also works on accounts that already exist: no need to remove an account and a
 
 Tested only on the **Jolla Phone (2026)** with **Sailfish OS 5.2.0.22**. Switching was tested with two OneDrive accounts; a Dropbox account is listed but was not switched on.
 
+Discussion: https://forum.sailfishos.org/t/37907
+
 ![One switch per cloud account (French UI, account names hidden)](screenshots/backup-switches.png)
 
 ## Why
